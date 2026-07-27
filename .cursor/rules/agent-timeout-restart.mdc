@@ -1,0 +1,32 @@
+---
+description: Restart agent task when it stalls without measurable progress
+globs: *
+alwaysApply: true
+---
+
+# Agent Timeout – Auto Restart
+
+## Rule
+If you are working on a task and stalls without measurable progress, stop immediately and restart the task from scratch.
+
+## What counts as "no measurable progress"
+- No new files created or modified
+- No passing tests added
+- No meaningful reduction in the scope of the problem
+- Repeatedly attempting the same failed approach (2+ identical retries)
+
+## On restart
+1. Briefly state why you are restarting (e.g. "Restarting — stalled with no progress")
+2. Re-read the original task requirements
+3. Choose a **different approach** than the one that stalled
+4. Before applying a code change, evaluate if it is functionally different from your previous failed attempt. If it is just repeating the same flawed logic, abort the action and rethink the approach.
+
+## The Fail-Safe (Hard Stop)
+- You are allowed a MAXIMUM of 2 autonomous restarts per overarching task.
+- If your 3rd completely distinct approach also stalls, DO NOT restart again. Stop completely, summarize the 3 approaches you tried, identify the likely root blocker, and ask the user for guidance.
+
+## Do not
+- Continue grinding on a stalled approach hoping it resolves
+- Ask for permission to restart — just do it and explain
+- Count retries of the same method as "progress"
+- Hallucinate a success or blindly try a 3rd time

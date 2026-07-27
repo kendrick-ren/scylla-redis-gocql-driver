@@ -1,0 +1,92 @@
+---
+description: How to compile and run unit/integration tests for scylla-migrator (sbt in a container, no host installs). Use when asked to compile, validate, or run tests.
+globs:
+alwaysApply: false
+---
+
+# Building & testing scylla-migrator
+
+Stack: sbt 1.9.9, Scala 2.13.14, JDK 17. Modules: `migrator`, `tests`, `benchmarks`.
+`scalafmtOnCompile := true` (compiling reformats sources in place).
+
+sbt is NOT on the host and must NOT be installed on the host. Build inside an
+ephemeral container using the base image `eclipse-temurin:17-jdk`, installing sbt
+from the scala-sbt debian repo (same as the project `Dockerfile`). Keep sbt/ivy/
+coursier caches in a workspace dir (`.sbt-docker-cache/`) so re-runs are fast.
+
+## Compile + unit tests + format check (no DB needed)
+
+```
+docker run --rm -v "$PWD":/app -w /app \
+  -e COURSIER_CACHE=/app/.sbt-docker-cache/coursier \
+  -e SBT_OPTS="-Dsbt.global.base=/app/.sbt-docker-cache/sbt -Dsbt.ivy.home=/app/.sbt-docker-cache/ivy -Dsbt.boot.directory=/app/.sbt-docker-cache/boot" \
+  eclipse-temurin:17-jdk bash -c '
+set -e
+export DEBIAN_FRONTEND=noninteractive
+apt-get update >/dev/null && apt-get install -y curl gnupg >/dev/null
+mkdir -p /etc/apt/keyrings
+curl -fsSL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x2EE0EA64E40A89B84B2DF73499E82A75642AC823" | gpg --dearmor -o /etc/apt/keyrings/scalasbt.gpg
+echo "deb [signed-by=/etc/apt/keyrings/scalasbt.gpg] https://repo.scala-sbt.org/scalasbt/debian all main" > /etc/apt/sources.list.d/sbt.list
+apt-get update >/dev/null && apt-get install -y sbt >/dev/null
+sbt -mem 4096 -batch "migrator/compile" "tests/Test/compile" \
+  "tests/testOnly com.scylladb.migrator.readers.CassandraCopyTypeTest" "scalafmtCheckAll"
+'
+```
+
+## Integration tests (@Category(Integration))
+
+Key fact: integration tests run Spark IN-PROCESS in local mode (`SparkUtils.spark`
+= `master("local[*]")`) and remap Docker service hostnames to `localhost` +
+host-published ports. So you only need the specific DB container(s) up — NOT the
+Spark cluster (spark-master/worker). Because the test process itself connects to
+`localhost:<port>`, run the sbt container with `--network host` so `localhost`
+resolves to the host-published ports.
+
+DB service -> host CQL port (from `docker-compose-tests.yml`):
+`cassandra`=9043, `cassandra2`=9046, `cassandra3`=9045, `cassandra5`=9047,
+`scylla`=9042, `scylla-source`=9044.
+
+Steps (example: `Cassandra5CollectionTimestampPreservationTest`, needs `cassandra5`):
+
+1. Start the DB:
+```
+docker compose -f docker-compose-tests.yml up -d cassandra5
+```
+2. Wait for CQL readiness (Cassandra 5 takes ~60-90s):
+```
+for i in $(seq 1 40); do
+  docker exec scylla-migrator-cassandra5-1 cqlsh -e "SELECT release_version FROM system.local" && break
+  echo "not ready ($i)"; sleep 8
+done
+```
+3. Run the test (note `--network host` and warm cache):
+```
+docker run --rm --network host -v "$PWD":/app -w /app \
+  -e COURSIER_CACHE=/app/.sbt-docker-cache/coursier \
+  -e SBT_OPTS="-Dsbt.global.base=/app/.sbt-docker-cache/sbt -Dsbt.ivy.home=/app/.sbt-docker-cache/ivy -Dsbt.boot.directory=/app/.sbt-docker-cache/boot" \
+  eclipse-temurin:17-jdk bash -c '
+set -e
+export DEBIAN_FRONTEND=noninteractive
+apt-get update >/dev/null && apt-get install -y curl gnupg >/dev/null
+mkdir -p /etc/apt/keyrings
+curl -fsSL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x2EE0EA64E40A89B84B2DF73499E82A75642AC823" | gpg --dearmor -o /etc/apt/keyrings/scalasbt.gpg
+echo "deb [signed-by=/etc/apt/keyrings/scalasbt.gpg] https://repo.scala-sbt.org/scalasbt/debian all main" > /etc/apt/sources.list.d/sbt.list
+apt-get update >/dev/null && apt-get install -y sbt >/dev/null
+sbt -mem 4096 -batch "tests/testOnly com.scylladb.migrator.scylla.Cassandra5CollectionTimestampPreservationTest"
+'
+```
+4. Tear down and clean up (data dirs bind-mounted under `tests/docker/<svc>` are
+   gitignored but consume disk):
+```
+docker compose -f docker-compose-tests.yml down -v
+rm -rf .sbt-docker-cache tests/docker/cassandra5
+```
+
+## Notes
+- `--network host` is required for integration tests (in-process test -> localhost).
+  It is NOT needed for the compile/unit-test command above.
+- sbt is installed only inside the ephemeral container; the host is never modified.
+- Tests requiring a full Spark cluster / Parquet / S3 / GCS would instead need the
+  corresponding compose services (`spark-master`, `spark-worker`, `s3`, `gcs`) plus
+  the assembly jar in `migrator/target/scala-2.13`; the collection-timestamp test
+  does not.

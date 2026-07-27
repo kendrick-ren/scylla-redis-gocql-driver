@@ -1,0 +1,11 @@
+---
+description: "Environment safety — always apply"
+alwaysApply: true
+---
+Never install packages to the host system. Always use project-local
+isolated environments. Never run any shell command without showing
+it to the user first and receiving explicit YES approval.
+Never use sudo for any command.
+```
+
+---
